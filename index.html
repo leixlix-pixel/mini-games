@@ -7,7 +7,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="description" content="광고 없는 머리 비우기용 퍼즐 네 가지. 설치 없이 링크만 열면 된다.">
+<meta name="description" content="광고 없는 머리 비우기용 퍼즐 모음. 설치 없이 링크만 열면 된다.">
 <title>조용한 퍼즐</title>
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;500;700;900&display=swap" rel="stylesheet">
 <style>
@@ -285,6 +285,11 @@ button{font-family:inherit; color:inherit; border:none; background:none; cursor:
 /* ---------- 구슬 벽돌깨기 ---------- */
 #bbBoard{background:#1b2433; border-radius:14px; overflow:hidden; touch-action:none; line-height:0}
 #bbCanvas{display:block; touch-action:none}
+#flBoard{display:flex;align-items:center;justify-content:center}
+.fwPc{transition:transform .3s cubic-bezier(.3,1.3,.5,1),opacity .3s}
+.fwPick{animation:fwBlink 1s ease-in-out infinite}
+.fwLast{opacity:.45}
+@keyframes fwBlink{50%{opacity:.35}}
 </style>
 </head>
 <body>
@@ -1883,6 +1888,487 @@ document.addEventListener('pointerdown', function wake() {
    시작
    =================================================================== */
 syncToggles();
+/* ===================================================================
+   6. 울타리 땅 — 말을 움직이고 울타리를 세워 땅을 가둔다(컴퓨터·둘이)
+   엔진·판(Fence, FenceBoard)은 아래 FENCE-WIDGET 사이에 있다. 원본은
+   Lessons/break-time/src/fence-widget.js — 거기를 고치고 build-fence.mjs 로 다시 넣는다.
+   =================================================================== */
+/* FENCE-WIDGET:START — src/fence-widget.js 를 고치고 build-fence.mjs 로 다시 넣을 것 */
+/* ===================================================================
+   울타리 땅 — 엔진 + 판 위젯 (원본은 이 파일 하나)
+   `node build-fence.mjs` 가 이 파일을 두 곳에 그대로 넣는다:
+     - Lessons/break-time/03 fence-land.html  (교실용)
+     - mini-games/index.html                  (조용한 퍼즐)
+   두 HTML 안의 FENCE-WIDGET 표시 사이를 직접 고치지 말 것 — 여기를 고치고 다시 빌드.
+   규칙은 우리가 새로 짠 것(별 칸·2개씩 뱀 순서 놓기·울타리 색 = 세운 사람).
+   =================================================================== */
+const Fence = (function () {
+  const STEP = [null, null, null, null];
+
+  function newGame(N, per) {
+    N = N || 7; per = per || 2;
+    const st = {
+      N, per, W: new Uint8Array(2 * N * (N - 1)), occ: new Int8Array(N * N).fill(-1),
+      pc: [], stars: [], phase: 'place', turn: 0, order: [], last: null, moves: 0
+    };
+    const m = (N - 1) / 2 | 0;
+    st.stars = [m * N + m, 1 * N + (N - 2), (N - 2) * N + 1];
+    /* 놓는 순서: 파랑 빨강 빨강 파랑 … (뱀 순서) — 그 뒤 움직이기는 빨강부터 */
+    for (let i = 0; i < per; i++) { if (i % 2 === 0) st.order.push(0, 1); else st.order.push(1, 0); }
+    st.turn = st.order[0];
+    return st;
+  }
+  function clone(s) {
+    return {
+      N: s.N, per: s.per, W: s.W.slice(), occ: s.occ.slice(), pc: s.pc.map(p => ({ p: p.p, i: p.i })),
+      stars: s.stars, phase: s.phase, turn: s.turn, order: s.order, last: s.last, moves: s.moves
+    };
+  }
+  function ser(s) { return { N: s.N, per: s.per, W: Array.from(s.W), pc: s.pc, phase: s.phase, turn: s.turn, last: s.last, moves: s.moves }; }
+  function de(o) {
+    const s = newGame(o.N, o.per);
+    s.W = Uint8Array.from(o.W); s.pc = o.pc.map(p => ({ p: p.p, i: p.i }));
+    s.pc.forEach((p, k) => s.occ[p.i] = k);
+    s.phase = o.phase; s.turn = o.turn; s.last = o.last; s.moves = o.moves || 0;
+    return s;
+  }
+
+  /* 칸 i 의 d 쪽 변(0 위 1 오른 2 아래 3 왼) — 판 가장자리면 -1 */
+  function edge(N, i, d) {
+    const r = i / N | 0, c = i % N, H = N * (N - 1);
+    if (d === 0) return r > 0 ? H + (r - 1) * N + c : -1;
+    if (d === 1) return c < N - 1 ? r * (N - 1) + c : -1;
+    if (d === 2) return r < N - 1 ? H + r * N + c : -1;
+    return c > 0 ? r * (N - 1) + c - 1 : -1;
+  }
+  const nb = (N, i, d) => i + (d === 0 ? -N : d === 1 ? 1 : d === 2 ? N : -1);
+  const open = (s, i, d) => { const e = edge(s.N, i, d); return e >= 0 && !s.W[e]; };
+
+  /* 구역 나누기: lab[칸] = 구역 번호, regs[번호] = {n 칸 수, v 값(별=3), who 비트(1 파랑 2 빨강)} */
+  function regions(s) {
+    const N = s.N, lab = new Int16Array(N * N).fill(-1), regs = [], q = [];
+    for (let i = 0; i < N * N; i++) {
+      if (lab[i] >= 0) continue;
+      const id = regs.length, R = { n: 0, v: 0, who: 0, cells: [] };
+      regs.push(R); lab[i] = id; q.length = 0; q.push(i);
+      for (let h = 0; h < q.length; h++) {
+        const x = q[h]; R.n++; R.cells.push(x); R.v += s.stars.indexOf(x) >= 0 ? 3 : 1;
+        if (s.occ[x] >= 0) R.who |= 1 << s.pc[s.occ[x]].p;
+        for (let d = 0; d < 4; d++) if (open(s, x, d)) { const y = nb(N, x, d); if (lab[y] < 0) { lab[y] = id; q.push(y); } }
+      }
+    }
+    return { lab, regs };
+  }
+  /* 확정된 땅 [파랑, 빨강] 과 끝났는지 */
+  function settled(s, rg) {
+    rg = rg || regions(s);
+    const sc = [0, 0]; let live = false;
+    rg.regs.forEach(R => { if (R.who === 1) sc[0] += R.v; else if (R.who === 2) sc[1] += R.v; else if (R.who === 3) live = true; });
+    return { sc, over: s.phase === 'play' && !live, rg };
+  }
+  /* 말 k 가 갈 수 있는 칸(0~2칸, 꺾어도 됨, 울타리·다른 말은 못 지난다) */
+  function reach(s, k) {
+    const N = s.N, st = s.pc[k].i, seen = new Map([[st, 0]]), q = [st];
+    for (let h = 0; h < q.length; h++) {
+      const x = q[h], dx = seen.get(x); if (dx === 2) continue;
+      for (let d = 0; d < 4; d++) if (open(s, x, d)) {
+        const y = nb(N, x, d); if (seen.has(y) || s.occ[y] >= 0) continue;
+        seen.set(y, dx + 1); q.push(y);
+      }
+    }
+    return q;
+  }
+  function sides(s, i) { const a = []; for (let d = 0; d < 4; d++) if (open(s, i, d)) a.push(d); return a; }
+  function movable(s, k, rg) { rg = rg || regions(s); return s.pc[k].p === s.turn && rg.regs[rg.lab[s.pc[k].i]].who === 3; }
+
+  function moves(s) {
+    const rg = regions(s), out = [];
+    if (s.phase === 'place') { for (let i = 0; i < s.N * s.N; i++) if (s.occ[i] < 0) out.push({ place: i }); return out; }
+    s.pc.forEach((p, k) => {
+      if (!movable(s, k, rg)) return;
+      const from = p.i;
+      reach(s, k).forEach(to => {
+        s.occ[from] = -1; s.occ[to] = k;            /* 잠깐 옮겨 놓고 변을 센다(변은 말 위치와 상관없지만 안전하게) */
+        sides(s, to).forEach(d => out.push({ k, to, d }));
+        s.occ[to] = -1; s.occ[from] = k;
+      });
+    });
+    return out;
+  }
+  function apply(s, m) {
+    if (m.place != null) {
+      s.occ[m.place] = s.pc.length; s.pc.push({ p: s.turn, i: m.place });
+      s.last = { place: m.place };
+      if (s.pc.length >= s.order.length) { s.phase = 'play'; s.turn = 1; }
+      else s.turn = s.order[s.pc.length];
+      return s;
+    }
+    const p = s.pc[m.k];
+    s.occ[p.i] = -1; p.i = m.to; s.occ[m.to] = m.k;
+    s.W[edge(s.N, m.to, m.d)] = 1 + s.turn;          /* 1 파랑이 세움 · 2 빨강이 세움 */
+    s.last = { k: m.k, to: m.to, d: m.d, e: edge(s.N, m.to, m.d) };
+    s.turn ^= 1; s.moves++;
+    return s;
+  }
+
+  /* ---------- 컴퓨터 ---------- */
+  /* 어림 점수: 확정 땅은 그대로, 아직 열린 구역은 「누가 먼저 닿나」로 나눈다 */
+  function guess(s) {
+    const N = s.N, rg = regions(s), sc = [0, 0], D = [new Int16Array(N * N).fill(999), new Int16Array(N * N).fill(999)];
+    rg.regs.forEach(R => { if (R.who === 1) sc[0] += R.v; else if (R.who === 2) sc[1] += R.v; });
+    for (let c = 0; c < 2; c++) {
+      const q = [];
+      s.pc.forEach(p => { if (p.p === c && rg.regs[rg.lab[p.i]].who === 3) { D[c][p.i] = 0; q.push(p.i); } });
+      for (let h = 0; h < q.length; h++) {
+        const x = q[h];
+        for (let d = 0; d < 4; d++) if (open(s, x, d)) { const y = nb(N, x, d); if (D[c][y] > D[c][x] + 1) { D[c][y] = D[c][x] + 1; q.push(y); } }
+      }
+    }
+    for (let i = 0; i < N * N; i++) {
+      if (rg.regs[rg.lab[i]].who !== 3) continue;
+      const v = s.stars.indexOf(i) >= 0 ? 3 : 1;
+      /* 차례인 쪽이 한 걸음 먼저 움직인다 → 같은 거리면 차례인 쪽 */
+      const a = D[0][i], b = D[1][i];
+      if (a < b || (a === b && s.turn === 0)) sc[0] += v * (a === b ? .5 : 1);
+      else if (b < a || (a === b && s.turn === 1)) sc[1] += v * (a === b ? .5 : 1);
+    }
+    return sc;
+  }
+  function val(s, me) {
+    const t = settled(s);
+    if (t.over) { const d = t.sc[me] - t.sc[1 - me]; return d * 10 + (d > 0 ? 1000 : d < 0 ? -1000 : 0); }
+    const g = guess(s); return g[me] - g[1 - me];
+  }
+  /* level: 0 쉬움 1 보통 2 어려움 */
+  function think(s, level) {
+    const me = s.turn, ms = moves(s);
+    if (!ms.length) return null;
+    const scored = ms.map(m => ({ m, v: val(apply(clone(s), m), me) + Math.random() * .01 }));
+    scored.sort((a, b) => b.v - a.v);
+    if (level === 0) {
+      if (Math.random() < .3) return scored[Math.floor(Math.random() * scored.length)].m;
+      return scored[Math.floor(Math.random() * Math.min(6, scored.length))].m;
+    }
+    if (level === 1 || s.phase === 'place' && level < 2) return scored[0].m;
+    /* 어려움: 좋아 보이는 수 몇 개만 골라 상대의 가장 아픈 대답까지 본다 */
+    const top = scored.slice(0, s.phase === 'place' ? 12 : 24);
+    let best = top[0], bv = -1e9;
+    top.forEach(c => {
+      const s1 = apply(clone(s), c.m);
+      if (settled(s1).over) { if (c.v > bv) { bv = c.v; best = c; } return; }
+      let worst = 1e9;
+      const rs = moves(s1);
+      for (let j = 0; j < rs.length; j++) {
+        const v = val(apply(clone(s1), rs[j]), me);
+        if (v < worst) { worst = v; if (worst <= bv) break; }
+      }
+      if (worst > bv) { bv = worst; best = c; }
+    });
+    return best.m;
+  }
+
+  return { newGame, clone, ser, de, edge, regions, settled, reach, sides, movable, moves, apply, guess, think };
+})();
+
+/* ===================================================================
+   판 위젯 — FenceBoard(root, opt)
+   opt: { mode:'ai'|'duo', level:0|1|2, human:0 (ai 모드에서 사람 색), saved, colors, names,
+          onUpdate(info), onEvent(type, data), snd(kind), buzz(ms) }
+   돌려주는 것: { undo(), restart(), resize(), ser(), destroy(), info() }
+   =================================================================== */
+function FenceBoard(root, opt) {
+  const NS = 'http://www.w3.org/2000/svg', S = 100, P = 10;
+  const C = Object.assign({
+    bg: '#1a2232', cell: '#222c3d', grid: '#33405a', edge: '#55647e',
+    p: ['#4f9cff', '#ff6b6b'], land: ['rgba(79,156,255,.30)', 'rgba(255,107,107,.30)'],
+    star: '#fbbf24', hint: '#4ade80'
+  }, opt.colors || {});
+  const snd = opt.snd || (() => { }), buzz = opt.buzz || (() => { });
+  let s = opt.saved ? Fence.de(opt.saved) : Fence.newGame(7, 2);
+  let hist = [], ui = { k: -1, to: -1 }, aiT = null, dead = false, closedN = 0;
+
+  const svg = document.createElementNS(NS, 'svg');
+  svg.style.display = 'block'; svg.style.touchAction = 'manipulation';
+  const gBase = document.createElementNS(NS, 'g'), gPcs = document.createElementNS(NS, 'g'), gTop = document.createElementNS(NS, 'g');
+  svg.appendChild(gBase); svg.appendChild(gPcs); svg.appendChild(gTop);
+  root.appendChild(svg);
+  const pcEls = [];
+
+  const xy = i => [P + (i % s.N) * S, P + (i / s.N | 0) * S];
+  const humanTurn = () => opt.mode === 'duo' || s.turn === (opt.human || 0);
+  closedN = Fence.regions(s).regs.filter(R => R.who === 1 || R.who === 2).length;
+
+  function resize() {
+    const W = root.clientWidth, H = root.clientHeight || W;
+    const side = Math.max(160, Math.min(W, H));
+    svg.setAttribute('width', side); svg.setAttribute('height', side);
+  }
+  function line(x1, y1, x2, y2, col, w, cls) {
+    return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="${w}" stroke-linecap="round"${cls ? ` class="${cls}"` : ''}/>`;
+  }
+  function edgeLine(i, d) {
+    const [x, y] = xy(i);
+    return d === 0 ? [x, y, x + S, y] : d === 1 ? [x + S, y, x + S, y + S] : d === 2 ? [x, y + S, x + S, y + S] : [x, y, x, y + S];
+  }
+  function starPath(cx, cy, r) {
+    let d = '';
+    for (let j = 0; j < 10; j++) {
+      const a = -Math.PI / 2 + j * Math.PI / 5, rr = j % 2 ? r * .45 : r;
+      d += (j ? 'L' : 'M') + (cx + rr * Math.cos(a)).toFixed(1) + ' ' + (cy + rr * Math.sin(a)).toFixed(1);
+    }
+    return d + 'Z';
+  }
+
+  function draw() {
+    const N = s.N, T = N * S + 2 * P;
+    svg.setAttribute('viewBox', `0 0 ${T} ${T}`);
+    const rg = Fence.regions(s);
+    let h = `<rect x="0" y="0" width="${T}" height="${T}" rx="18" fill="${C.bg}"/>`;
+    for (let i = 0; i < N * N; i++) {
+      const [x, y] = xy(i), w = rg.regs[rg.lab[i]].who;
+      h += `<rect x="${x}" y="${y}" width="${S}" height="${S}" fill="${C.cell}"/>`;
+      if (w === 1 || w === 2) h += `<rect x="${x}" y="${y}" width="${S}" height="${S}" fill="${C.land[w - 1]}"/>`;
+      if (s.stars.indexOf(i) >= 0) h += `<path d="${starPath(x + S / 2, y + S / 2, 26)}" fill="${C.star}" opacity="${s.occ[i] >= 0 ? .35 : .9}"/>`;
+    }
+    for (let k = 1; k < N; k++) {
+      h += line(P + k * S, P, P + k * S, P + N * S, C.grid, 2);
+      h += line(P, P + k * S, P + N * S, P + k * S, C.grid, 2);
+    }
+    /* 이동 가능 칸 */
+    if (ui.k >= 0 && ui.to < 0) Fence.reach(s, ui.k).forEach(i => {
+      if (i === s.pc[ui.k].i) return;
+      const [x, y] = xy(i); h += `<circle cx="${x + S / 2}" cy="${y + S / 2}" r="13" fill="${C.hint}" opacity=".85"/>`;
+    });
+    if (s.phase === 'place' && humanTurn() && !dead) for (let i = 0; i < N * N; i++) if (s.occ[i] < 0) {
+      const [x, y] = xy(i); h += `<circle cx="${x + S / 2}" cy="${y + S / 2}" r="6" fill="${C.p[s.turn]}" opacity=".45"/>`;
+    }
+    h += `<rect x="${P}" y="${P}" width="${N * S}" height="${N * S}" fill="none" stroke="${C.edge}" stroke-width="8" rx="3"/>`;
+    gBase.innerHTML = h;
+
+    /* 울타리(세운 사람 색) */
+    let t = '';
+    for (let i = 0; i < N * N; i++) for (const d of [1, 2]) {
+      const e = Fence.edge(N, i, d); if (e < 0 || !s.W[e]) continue;
+      const [a, b, c2, d2] = edgeLine(i, d), last = s.last && s.last.e === e;
+      if (last) t += line(a, b, c2, d2, '#ffffff', 20, 'fwLast');
+      t += line(a, b, c2, d2, C.p[s.W[e] - 1], 13);
+    }
+    /* 울타리 고르기 */
+    if (ui.to >= 0) {
+      const [x, y] = xy(ui.to);
+      t += `<rect x="${x + 6}" y="${y + 6}" width="${S - 12}" height="${S - 12}" rx="12" fill="none" stroke="${C.p[s.turn]}" stroke-width="3" stroke-dasharray="8 6" opacity=".8"/>`;
+      Fence.sides(s, ui.to).forEach(d => {
+        const [a, b, c2, d2] = edgeLine(ui.to, d);
+        t += `<g data-d="${d}" style="cursor:pointer">` + line(a, b, c2, d2, 'transparent', 46) +
+          line(a, b, c2, d2, C.p[s.turn], 13, 'fwPick') + '</g>';
+      });
+    }
+    gTop.innerHTML = t;
+
+    /* 말 — 같은 요소를 옮겨야 미끄러지는 게 보인다 */
+    s.pc.forEach((p, k) => {
+      let g = pcEls[k];
+      if (!g) {
+        g = document.createElementNS(NS, 'g'); g.setAttribute('class', 'fwPc');
+        g.innerHTML = `<circle r="30" fill="${C.p[p.p]}" stroke="rgba(0,0,0,.35)" stroke-width="4"/><circle r="13" fill="rgba(255,255,255,.35)"/><circle class="ring" r="40" fill="none" stroke="#fff" stroke-width="5" opacity="0"/>`;
+        gPcs.appendChild(g); pcEls[k] = g;
+      }
+      const i = (k === ui.k && ui.to >= 0) ? ui.to : p.i, [x, y] = xy(i);
+      g.style.transform = `translate(${x + S / 2}px,${y + S / 2}px)`;
+      const live = rg.regs[rg.lab[p.i]].who === 3 || s.phase === 'place';
+      g.style.opacity = live ? 1 : .55;
+      g.querySelector('.ring').setAttribute('opacity', k === ui.k ? 1 : (humanTurn() && !dead && s.phase === 'play' && Fence.movable(s, k, rg) && ui.k < 0 ? .35 : 0));
+    });
+    while (pcEls.length > s.pc.length) pcEls.pop().remove();
+    report(rg);
+  }
+
+  function info(rg) {
+    const t = Fence.settled(s, rg);
+    return { phase: s.phase, turn: s.turn, sc: t.sc, over: t.over, est: Fence.guess(s), human: humanTurn(), canUndo: hist.length > 0, moves: s.moves };
+  }
+  function report(rg) { opt.onUpdate && opt.onUpdate(info(rg)); }
+
+  function cellAt(ev) {
+    const r = svg.getBoundingClientRect(), T = s.N * S + 2 * P;
+    const x = (ev.clientX - r.left) / r.width * T - P, y = (ev.clientY - r.top) / r.height * T - P;
+    if (x < 0 || y < 0 || x >= s.N * S || y >= s.N * S) return -1;
+    return (y / S | 0) * s.N + (x / S | 0);
+  }
+
+  function commit(m) {
+    const before = Fence.regions(s).regs.filter(R => R.who === 1 || R.who === 2);
+    Fence.apply(s, m); ui = { k: -1, to: -1 };
+    const rg = Fence.regions(s), now = rg.regs.filter(R => R.who === 1 || R.who === 2);
+    if (now.length > before.length) {
+      /* 새로 닫힌 구역 알리기 */
+      const old = new Set(before.map(R => R.cells.join(',')));
+      now.filter(R => !old.has(R.cells.join(','))).forEach(R => opt.onEvent && opt.onEvent('closed', { who: R.who - 1, v: R.v }));
+      snd('clear'); buzz(25);
+    } else snd(m.place != null ? 'pick' : 'pour');
+    draw();
+    const t = Fence.settled(s, rg);
+    if (t.over) { opt.onEvent && opt.onEvent('over', { sc: t.sc }); return; }
+    queueAI();
+  }
+  function queueAI() {
+    clearTimeout(aiT);
+    if (dead || humanTurn() || Fence.settled(s).over) return;
+    aiT = setTimeout(() => {
+      if (dead) return;
+      const m = Fence.think(s, opt.level == null ? 1 : opt.level);
+      if (!m) return;
+      if (m.place == null) {                /* 말이 먼저 미끄러지고, 그다음 울타리 */
+        ui = { k: m.k, to: m.to }; draw();
+        aiT = setTimeout(() => { if (!dead) commit(m); }, 380);
+      } else commit(m);
+    }, 420);
+  }
+
+  svg.addEventListener('pointerdown', ev => {
+    if (dead || !humanTurn() || Fence.settled(s).over) return;
+    const pick = ev.target.closest && ev.target.closest('[data-d]');
+    if (pick && ui.to >= 0) {
+      hist.push(Fence.ser(s));
+      commit({ k: ui.k, to: ui.to, d: +pick.getAttribute('data-d') });
+      return;
+    }
+    const i = cellAt(ev); if (i < 0) return;
+    if (s.phase === 'place') {
+      if (s.occ[i] >= 0) { snd('bad'); return; }
+      hist.push(Fence.ser(s)); commit({ place: i }); return;
+    }
+    const rg = Fence.regions(s), k = s.occ[i];
+    if (k >= 0 && k !== ui.k && s.pc[k].p === s.turn) {
+      if (!Fence.movable(s, k, rg)) { snd('bad'); opt.onEvent && opt.onEvent('locked', {}); return; }
+      ui = { k, to: -1 }; snd('tap'); draw(); return;
+    }
+    if (ui.k >= 0) {
+      if (ui.to >= 0 && i === ui.to) return;
+      const ok = Fence.reach(s, ui.k).indexOf(i) >= 0;
+      if (ok) { ui.to = i; snd('tap'); draw(); return; }
+    }
+    if (ui.k >= 0) { ui = { k: -1, to: -1 }; draw(); }
+  });
+
+  /* 말 하나만 움직일 수 있으면 미리 골라 둔다 */
+  const _draw = draw;
+  draw = function () {
+    if (!dead && s.phase === 'play' && humanTurn() && ui.k < 0) {
+      const rg = Fence.regions(s), ks = s.pc.map((p, k) => k).filter(k => Fence.movable(s, k, rg));
+      if (ks.length === 1) ui = { k: ks[0], to: -1 };
+    }
+    _draw();
+  };
+
+  resize(); draw(); queueAI();
+
+  return {
+    undo() {
+      if (!hist.length) return false;
+      clearTimeout(aiT); s = Fence.de(hist.pop()); ui = { k: -1, to: -1 };
+      gPcs.innerHTML = ''; pcEls.length = 0; draw(); queueAI(); return true;
+    },
+    restart(o) {
+      clearTimeout(aiT); Object.assign(opt, o || {}); s = Fence.newGame(7, 2); hist = []; ui = { k: -1, to: -1 };
+      gPcs.innerHTML = ''; pcEls.length = 0; draw(); queueAI();
+    },
+    resize() { resize(); },
+    ser() { return Fence.ser(s); },
+    info() { return info(); },
+    destroy() { dead = true; clearTimeout(aiT); svg.remove(); }
+  };
+}
+/* FENCE-WIDGET:END */
+(function () {
+  const LV = ['쉬움', '보통', '어려움'];
+  let fb = null, box = null, mode = 'ai', level = 1, last = null;
+  const names = () => mode === 'duo' ? ['파랑', '빨강'] : ['나', '컴퓨터'];
+
+  function hud(i) {
+    i = i || { sc: [0, 0], est: [0, 0], phase: 'place', turn: 0, over: false };
+    const live = i.phase === 'play' && !i.over, n = names();
+    setHud([
+      { v: String(i.sc[0]), k: n[0] + (live ? ' · 어림 ' + Math.round(i.est[0]) : ''), hi: !i.over && i.turn === 0 },
+      { v: String(i.sc[1]), k: n[1] + (live ? ' · 어림 ' + Math.round(i.est[1]) : ''), hi: !i.over && i.turn === 1 }
+    ]);
+    const m = $('#flMsg');
+    if (m) m.textContent = i.over ? '판이 끝났어요 — 새 판은 위 버튼'
+      : !i.human ? '컴퓨터가 생각 중…'
+      : i.phase === 'place' ? (mode === 'duo' ? n[i.turn] + ': ' : '') + '빈 칸에 말을 놓아요 (파랑→빨강→빨강→파랑)'
+      : (mode === 'duo' ? n[i.turn] + ': ' : '') + '말 → 초록 점(0~2칸) → 반짝이는 변에 울타리';
+    setAct('A', { t: '↶', off: !i.canUndo, fn: () => fb && fb.undo() });
+  }
+  function tray() {
+    const t = $('#tray'); t.innerHTML = '';
+    const r = el('div', 'row');
+    [0, 1, 2, 'duo'].forEach(v => {
+      const on = v === 'duo' ? mode === 'duo' : (mode === 'ai' && level === v);
+      const b = el('button', 'btn sm' + (on ? ' primary' : ''), v === 'duo' ? '둘이' : LV[v]);
+      b.onclick = () => {
+        snd('tap');
+        const go = () => { mode = v === 'duo' ? 'duo' : 'ai'; if (v !== 'duo') level = v; fresh(); };
+        if (fb && fb.info().moves > 0 && !fb.info().over) modal({ h: '새 판으로 바꿀까요?', p: '지금 판은 사라져요.', btns: [{ t: '그대로', fn: () => { } }, { t: '바꾸기', cls: 'primary', fn: go }] });
+        else go();
+      };
+      r.appendChild(b);
+    });
+    t.appendChild(r);
+    t.appendChild(Object.assign(el('div'), { id: 'flMsg', style: 'text-align:center;font-size:12.5px;color:var(--muted);margin-top:7px;min-height:18px' }));
+  }
+  function persist() { if (fb) { const i = fb.info(); if (i.over) drop('fl'); else save('fl', { g: fb.ser(), mode, level }); } }
+  function onUpd(i) { last = i; hud(i); persist(); }
+  function onEv(type, d) {
+    const n = names();
+    if (type === 'closed') toast(n[d.who] + ' 땅 확정 +' + d.v);
+    if (type === 'locked') toast('그 말은 이미 자기 땅 안에 있어요');
+    if (type === 'over') {
+      const dif = d.sc[0] - d.sc[1];
+      if (mode === 'ai' && dif > 0) save('flWin', load('flWin', 0) + 1);
+      snd(mode === 'ai' && dif < 0 ? 'bad' : 'win'); drop('fl');
+      setTimeout(() => modal({
+        em: dif === 0 ? '🤝' : mode === 'ai' ? (dif > 0 ? '🏆' : '🌧') : '🏁',
+        h: dif === 0 ? '비겼어요' : mode === 'ai' ? (dif > 0 ? '이겼어요' : '컴퓨터가 이겼어요') : n[dif > 0 ? 0 : 1] + ' 승리',
+        p: n[0] + ' <b>' + d.sc[0] + '</b> : <b>' + d.sc[1] + '</b> ' + n[1] + (mode === 'ai' ? ' · ' + LV[level] : ''),
+        btns: [{ t: '판 보기', fn: () => { } }, { t: '새 판', cls: 'primary', fn: fresh }]
+      }), 650);
+    }
+  }
+  function opts(saved) {
+    return { mode, level, human: 0, saved, snd, buzz, onUpdate: onUpd, onEvent: onEv,
+      colors: { bg: '#141b28', cell: '#1d2636', grid: '#2c3749', edge: '#4a5872', p: ['#60a5fa', '#f87171'],
+        land: ['rgba(96,165,250,.28)', 'rgba(248,113,113,.28)'], star: '#fbbf24', hint: '#4ade80' } };
+  }
+  function layout() {
+    const b = stageBox(), side = Math.floor(Math.min(b.w, b.h));
+    box.style.width = side + 'px'; box.style.height = side + 'px';
+    if (fb) fb.resize();
+  }
+  function fresh() { if (fb) fb.restart({ mode, level }); tray(); hud(fb ? fb.info() : null); persist(); }
+
+  GAMES.fl = {
+    key: 'fl', name: '울타리 땅', sub: '움직이고, 울타리 치고, 가둔다',
+    desc: '말을 0~2칸 옮기고 울타리 하나. 내 말만 있는 구역이 내 땅', tint: '#a78bfa',
+    icon: '<svg width="26" height="26" viewBox="0 0 24 24"><rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="none" stroke="#a78bfa" stroke-opacity=".45" stroke-width="1.5"/><path d="M12 2.5V12H21.5" fill="none" stroke="#a78bfa" stroke-width="2.6" stroke-linecap="round"/><circle cx="7.3" cy="7.3" r="2.6" fill="#60a5fa"/><circle cx="16.7" cy="16.7" r="2.6" fill="#f87171"/></svg>',
+    rec: () => ({ v: load('flWin', 0), k: '이긴 판' }),
+    mount() {
+      const s = load('fl', null);
+      if (s && s.mode) { mode = s.mode; level = s.level == null ? 1 : s.level; }
+      box = el('div'); box.id = 'flBoard'; $('#stage').appendChild(box);
+      tray(); hud(null);              /* 위아래 칸을 먼저 채워야 무대 높이가 맞다 */
+      layout();
+      fb = FenceBoard(box, opts(s && s.g || null));
+      layout(); persist();
+      if (!load('flSeen', false)) {
+        save('flSeen', true);
+        modal({ em: '🧱', h: '울타리 땅', p: '① 말을 2개씩 번갈아 놓아요<br>② 내 차례엔 말 하나를 0~2칸 옮기고<br>그 칸의 한 변에 울타리를 세워요<br>③ 내 말만 남은 구역이 내 땅 · ★는 3칸<br>모든 구역이 나뉘면 끝, 넓은 쪽이 이겨요', btns: [{ t: '해 볼게요', cls: 'primary', fn: () => { } }] });
+      }
+    },
+    relayout() { layout(); },
+    unmount() { persist(); if (fb) fb.destroy(); fb = null; }
+  };
+})();
+
 renderMenu();
 /* 새로고침하면 늘 홈에서 시작한다 — 주소에 남은 #게임 은 지운다 */
 try { history.replaceState({}, '', location.pathname); } catch (e) { }

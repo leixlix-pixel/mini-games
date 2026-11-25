@@ -105,6 +105,14 @@ document.querySelector('.veil h3').textContent;   // → "○○ 완성"
 스도쿠의 `build`/`count` 만 꺼내 돌린다. 둘 다 **판당 15ms 를 넘으면 안 된다**(넘으면 폰에서
 「새 판」 누를 때 멈칫한다).
 
+## 울타리 땅 (2026-11-25, 여섯 번째)
+
+말을 0~2칸 옮기고 울타리 하나 — 내 말만 남은 구역이 내 땅. 컴퓨터(쉬움·보통·어려움) 또는 둘이.
+**엔진·판(`Fence`, `FenceBoard`)은 이 파일에서 고치지 말 것** — 원본은
+`Lessons/break-time/src/fence-widget.js` 이고 `node Lessons/break-time/build-fence.mjs` 가
+`FENCE-WIDGET` 표시 사이에 넣는다(교실용 `fence-land.html` 과 같은 코드). 이 파일에는 빌드된 결과만 들어가므로 단일 HTML 약속은 그대로다.
+저장: `qp.fl`(진행 판 {g, mode, level}) · `qp.flWin`(컴퓨터 이긴 판) · `qp.flSeen`. 규칙·컴퓨터 세기는 break-time/NOTES.md.
+
 ## 남은 것 (하고 싶으면)
 
 ## 구슬 벽돌깨기 개선 (2026-11-06)
