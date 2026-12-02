@@ -191,7 +191,8 @@ button{font-family:inherit; color:inherit; border:none; background:none; cursor:
 .sd-pad.n4 .k{aspect-ratio:1.9; font-size:26px}
 .sd-pad .k.off{opacity:.25}
 .sd-pad .k u{position:absolute; bottom:3px; right:4px; font-size:9px; color:var(--dim); text-decoration:none; font-weight:500}
-.sd-tools{display:grid; grid-template-columns:repeat(4,1fr); gap:7px; margin-top:7px}
+#sdIn{position:relative; transition:transform .22s ease}
+.sd-tools{display:grid; grid-template-columns:repeat(5,1fr); gap:7px; margin-top:7px}
 .sd-tools .t{
   min-height:46px; border-radius:12px; background:var(--card); border:1px solid var(--line);
   font-size:12px; font-weight:600; color:var(--muted); display:flex; flex-direction:column;
@@ -897,12 +898,15 @@ document.addEventListener('pointerdown', function wake() {
    3. 스도쿠
    =================================================================== */
 (function () {
-  /* zero = 레벨0: 4칸판(2x2 네모). 2026-12-02 혜원 「9개 말고 4개만, 눈이 피로해서」 */
-  const LV = { zero: { n: '4칸', clue: 7, N: 4 }, easy: { n: '쉬움', clue: 46 }, mid: { n: '보통', clue: 36 }, hard: { n: '어려움', clue: 29 } };
+  /* 2026-12-02 혜원 「9개 말고 4개만 한 화면에 보이는 레벨0, 눈이 피로해서」
+     zero = 레벨0: 숫자는 1~9 그대로, 화면엔 네모 4개(6x6칸)만 크게 — 밀어서 옮긴다(zoom).
+     four = 4칸 연습(2x2 네모, 숫자 1~4) */
+  const LV = { zero: { n: '레벨0', clue: 50 }, four: { n: '4칸', clue: 7, N: 4 }, easy: { n: '쉬움', clue: 46 }, mid: { n: '보통', clue: 36 }, hard: { n: '어려움', clue: 29 } };
   let N = 9, B = 3, NN = 81;
   const rc = i => [Math.floor(i / N), i % N];
   const bx = i => { const [r, c] = rc(i); return Math.floor(r / B) * B + Math.floor(c / B); };
   const nums = () => Array.from({ length: N }, (_, k) => k + 1);
+  let zoom = !!load('sdZoom', false), ox = 0, oy = 0, inner = null, swallow = 0;
   function size(level) { N = (LV[level] && LV[level].N) || 9; B = Math.round(Math.sqrt(N)); NN = N * N; }
 
   let puz = [], sol = [], val = [], notes = [], sel = -1, note = false,
@@ -951,7 +955,10 @@ document.addEventListener('pointerdown', function wake() {
 
   /* ---- 판 시작 ---- */
   function start(level, restore) {
+    if (restore && restore.p && restore.p.length === 16) level = 'four';   // 12/2 첫 배포 때 4칸판이 'zero' 였다
     lv = LV[level] ? level : 'mid'; done = false;
+    if (!restore && lv === 'zero') zoom = true;
+    ox = oy = 0;
     size(lv); board();
     if (restore) {
       puz = restore.p; sol = restore.s; val = restore.v; notes = restore.n.map(x => x.slice());
@@ -974,9 +981,54 @@ document.addEventListener('pointerdown', function wake() {
   function layout() {
     const b = stageBox();
     const side = Math.floor(Math.min(b.w, b.h, 470));
-    grid.parentNode.style.width = grid.parentNode.style.height = side + 'px';
-    grid.style.setProperty('--fs', Math.round(side / N * (N === 9 ? .58 : .5)) + 'px');
-    grid.style.setProperty('--nfs', Math.round(side / N * (N === 9 ? .26 : .2)) + 'px');
+    const z = zoom && N === 9, W = z ? Math.round(side * 1.5) : side;
+    inner.parentNode.style.width = inner.parentNode.style.height = side + 'px';
+    inner.style.width = inner.style.height = W + 'px';
+    inner.parentNode.style.touchAction = z ? 'none' : '';
+    grid.style.setProperty('--fs', Math.round(W / N * (N === 9 ? .58 : .5)) + 'px');
+    grid.style.setProperty('--nfs', Math.round(W / N * (N === 9 ? .26 : .2)) + 'px');
+    place(); zoomBtn();
+  }
+  /* 확대: 판을 1.5배로 키우고 네모 2x2 창만 보인다. ox·oy 는 창의 왼쪽 위 네모(0 또는 1) */
+  function place() {
+    if (!inner) return;
+    if (!(zoom && N === 9)) { inner.style.transform = ''; return; }
+    const W = inner.offsetWidth, step = 3 * ((W - 8) / 9 + 1);
+    inner.style.transform = 'translate(' + (-ox * step) + 'px,' + (-oy * step) + 'px)';
+  }
+  function follow(i) {
+    if (!(zoom && N === 9) || i < 0) return;
+    const [r, c] = rc(i), br = Math.floor(r / 3), bc = Math.floor(c / 3);
+    if (bc < ox) ox = bc; else if (bc > ox + 1) ox = bc - 1;
+    if (br < oy) oy = br; else if (br > oy + 1) oy = br - 1;
+    place(); zoomBtn();
+  }
+  function zoomBtn() {
+    const b = $('#sdZoom'); if (!b) return;
+    b.disabled = N !== 9;
+    const z = zoom && N === 9;
+    let svg = '<svg width="20" height="20" viewBox="0 0 21 21">';
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
+      const on = !z || (c >= ox && c <= ox + 1 && r >= oy && r <= oy + 1);
+      svg += '<rect x="' + (c * 7 + .5) + '" y="' + (r * 7 + .5) + '" width="6" height="6" rx="1.2" fill="' + (on ? '#60a5fa' : '#3a4a63') + '"/>';
+    }
+    b.querySelector('b').innerHTML = svg + '</svg>';
+    b.lastChild.textContent = z ? '전체 보기' : '크게 보기';
+    b.classList.toggle('on', z);
+  }
+  function toggleZoom() {
+    if (N !== 9) return;
+    zoom = !zoom; save('sdZoom', zoom); snd('tap');
+    layout(); follow(sel);
+    if (zoom) toast('판을 밀면 옆 네모로 옮겨요');
+  }
+  function swipe(dx, dy) {
+    if (!(zoom && N === 9)) return false;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 28) return false;
+    if (Math.abs(dx) > Math.abs(dy)) ox = clamp(ox + (dx < 0 ? 1 : -1), 0, 1);
+    else oy = clamp(oy + (dy < 0 ? 1 : -1), 0, 1);
+    place(); zoomBtn(); snd('tap');
+    return true;
   }
   function paintCell(i) {
     const c = cells[i], v = val[i];
@@ -1054,7 +1106,7 @@ document.addEventListener('pointerdown', function wake() {
   }
   function undoOne() {
     const u = undo.pop(); if (!u) return;
-    val[u.i] = u.v; notes[u.i] = u.n; sel = u.i;
+    val[u.i] = u.v; notes[u.i] = u.n; sel = u.i; follow(sel);
     paintAll(); hud(); persist();
   }
   function hint() {
@@ -1067,7 +1119,7 @@ document.addEventListener('pointerdown', function wake() {
     }
     undo.push({ i, v: val[i], n: notes[i].slice() });
     val[i] = sol[i]; notes[i] = []; hints++; sel = i;
-    snd('good'); paintAll(); hud(); persist();
+    follow(i); snd('good'); paintAll(); hud(); persist();
     if (val.every((x, k) => x === sol[k])) finish();
   }
   function autoNote() {
@@ -1112,7 +1164,7 @@ document.addEventListener('pointerdown', function wake() {
   function ask() {
     modal({
       em: '🧩', h: '어느 난이도로?', p: '지금 풀던 판은 사라집니다.',
-      btns: [{ t: '레벨0 · 4칸 (눈이 편한 판)', fn: () => pick('zero') },
+      btns: [{ t: '레벨0 · 네모 4개씩 크게', fn: () => pick('zero') }, { t: '4칸 연습 (숫자 1~4)', fn: () => pick('four') },
       { t: '쉬움', cls: 'primary', fn: () => pick('easy') }, { t: '보통', fn: () => pick('mid') },
       { t: '어려움', fn: () => pick('hard') }, { t: '그만두기' }]
     });
@@ -1129,8 +1181,16 @@ document.addEventListener('pointerdown', function wake() {
     rec: () => { const n = load('sdDone', 0); return n ? { v: n, k: '판 완성' } : null; },
     mount() {
       const wrap = el('div'); wrap.id = 'sdBoard';
+      inner = el('div'); inner.id = 'sdIn';
       grid = el('div'); grid.id = 'sdGrid';
-      wrap.appendChild(grid);
+      inner.appendChild(grid); wrap.appendChild(inner);
+      let p0 = null;
+      wrap.addEventListener('pointerdown', e => { p0 = { x: e.clientX, y: e.clientY }; });
+      wrap.addEventListener('pointerup', e => {
+        if (p0 && swipe(e.clientX - p0.x, e.clientY - p0.y)) swallow = Date.now() + 350;
+        p0 = null;
+      });
+      wrap.addEventListener('pointercancel', () => { p0 = null; });
       $('#stage').appendChild(wrap);
       built = 0;
 
@@ -1146,6 +1206,7 @@ document.addEventListener('pointerdown', function wake() {
       const nb = mk('sdNote', '✎', '메모', () => { note = !note; nb.classList.toggle('on', note); snd('tap'); toast(note ? '메모 모드' : '숫자 모드'); });
       mk('sdAuto', '✷', '메모 채우기', autoNote);
       mk('sdHint', '💡', '힌트', hint);
+      mk('sdZoom', '🔍', '크게 보기', toggleZoom);
       tray.appendChild(pad); tray.appendChild(tools);
 
       const s = load('sd', null);
@@ -1167,7 +1228,7 @@ document.addEventListener('pointerdown', function wake() {
     cells = [];
     for (let i = 0; i < NN; i++) {
       const c = el('div', 'sc');
-      c.onclick = () => { sel = i; snd('pick'); mark(); };
+      c.onclick = () => { if (Date.now() < swallow) return; sel = i; snd('pick'); mark(); };
       grid.appendChild(c); cells.push(c);
     }
     for (let k = 1; k < B; k++) {      // 네모 경계 굵은 선 — 칸 사이 틈은 1px
@@ -1190,7 +1251,7 @@ document.addEventListener('pointerdown', function wake() {
     if (e.key >= '1' && e.key <= '9') { put(+e.key); return; }
     if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') { erase(); return; }
     const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -N, ArrowDown: N }[e.key];
-    if (d != null) { e.preventDefault(); sel = clamp((sel < 0 ? Math.floor(NN / 2) : sel) + d, 0, NN - 1); mark(); }
+    if (d != null) { e.preventDefault(); sel = clamp((sel < 0 ? Math.floor(NN / 2) : sel) + d, 0, NN - 1); follow(sel); mark(); }
   }
 })();
 
