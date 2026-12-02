@@ -166,10 +166,6 @@ button{font-family:inherit; color:inherit; border:none; background:none; cursor:
 .sdl{position:absolute; background:#8497b5; z-index:3; pointer-events:none}
 .sdl.v{top:0; bottom:0; width:2px}
 .sdl.h{left:0; right:0; height:2px}
-.sdl.v1{left:calc((100% - 8px)/3 + 2px)}
-.sdl.v2{left:calc((100% - 8px)/3*2 + 5px)}
-.sdl.h1{top:calc((100% - 8px)/3 + 2px)}
-.sdl.h2{top:calc((100% - 8px)/3*2 + 5px)}
 .sc{
   background:#161e2b; aspect-ratio:1; display:flex; align-items:center; justify-content:center;
   position:relative; font-size:var(--fs); font-weight:700; color:var(--blue);
@@ -192,6 +188,7 @@ button{font-family:inherit; color:inherit; border:none; background:none; cursor:
   position:relative;
 }
 .sd-pad .k:active{background:#2c3a50}
+.sd-pad.n4 .k{aspect-ratio:1.9; font-size:26px}
 .sd-pad .k.off{opacity:.25}
 .sd-pad .k u{position:absolute; bottom:3px; right:4px; font-size:9px; color:var(--dim); text-decoration:none; font-weight:500}
 .sd-tools{display:grid; grid-template-columns:repeat(4,1fr); gap:7px; margin-top:7px}
@@ -900,26 +897,30 @@ document.addEventListener('pointerdown', function wake() {
    3. 스도쿠
    =================================================================== */
 (function () {
-  const LV = { easy: { n: '쉬움', clue: 46 }, mid: { n: '보통', clue: 36 }, hard: { n: '어려움', clue: 29 } };
-  const rc = i => [Math.floor(i / 9), i % 9];
-  const bx = i => { const [r, c] = rc(i); return Math.floor(r / 3) * 3 + Math.floor(c / 3); };
+  /* zero = 레벨0: 4칸판(2x2 네모). 2026-12-02 혜원 「9개 말고 4개만, 눈이 피로해서」 */
+  const LV = { zero: { n: '4칸', clue: 7, N: 4 }, easy: { n: '쉬움', clue: 46 }, mid: { n: '보통', clue: 36 }, hard: { n: '어려움', clue: 29 } };
+  let N = 9, B = 3, NN = 81;
+  const rc = i => [Math.floor(i / N), i % N];
+  const bx = i => { const [r, c] = rc(i); return Math.floor(r / B) * B + Math.floor(c / B); };
+  const nums = () => Array.from({ length: N }, (_, k) => k + 1);
+  function size(level) { N = (LV[level] && LV[level].N) || 9; B = Math.round(Math.sqrt(N)); NN = N * N; }
 
   let puz = [], sol = [], val = [], notes = [], sel = -1, note = false,
     miss = 0, hints = 0, sec = 0, lv = 'mid', timer = null, undo = [], cells = [], grid = null, done = false;
 
   /* ---- 만들기 ---- */
   function okAt(g, i, v) {
-    const [r, c] = rc(i), b0 = Math.floor(r / 3) * 3, b1 = Math.floor(c / 3) * 3;
-    for (let k = 0; k < 9; k++) {
-      if (g[r * 9 + k] === v || g[k * 9 + c] === v) return false;
-      if (g[(b0 + Math.floor(k / 3)) * 9 + b1 + k % 3] === v) return false;
+    const [r, c] = rc(i), b0 = Math.floor(r / B) * B, b1 = Math.floor(c / B) * B;
+    for (let k = 0; k < N; k++) {
+      if (g[r * N + k] === v || g[k * N + c] === v) return false;
+      if (g[(b0 + Math.floor(k / B)) * N + b1 + k % B] === v) return false;
     }
     return true;
   }
   function fill(g, i) {
-    if (i === 81) return true;
+    if (i === NN) return true;
     if (g[i]) return fill(g, i + 1);
-    for (const v of shuffle([1, 2, 3, 4, 5, 6, 7, 8, 9])) {
+    for (const v of shuffle(nums())) {
       if (okAt(g, i, v)) { g[i] = v; if (fill(g, i + 1)) return true; g[i] = 0; }
     }
     return false;
@@ -928,7 +929,7 @@ document.addEventListener('pointerdown', function wake() {
     let i = g.indexOf(0);
     if (i < 0) return 1;
     let n = 0;
-    for (let v = 1; v <= 9; v++) {
+    for (let v = 1; v <= N; v++) {
       if (!okAt(g, i, v)) continue;
       g[i] = v; n += count(g, cap); g[i] = 0;
       if (n >= cap) return n;
@@ -936,10 +937,10 @@ document.addEventListener('pointerdown', function wake() {
     return n;
   }
   function build(level) {
-    const g = new Array(81).fill(0); fill(g, 0);
+    const g = new Array(NN).fill(0); fill(g, 0);
     const s = g.slice(), p = g.slice();
-    const order = shuffle([...Array(81).keys()]);
-    let left = 81;
+    const order = shuffle([...Array(NN).keys()]);
+    let left = NN;
     for (const i of order) {
       if (left <= LV[level].clue) break;
       const keep = p[i]; p[i] = 0;
@@ -950,14 +951,15 @@ document.addEventListener('pointerdown', function wake() {
 
   /* ---- 판 시작 ---- */
   function start(level, restore) {
-    lv = level; done = false;
+    lv = LV[level] ? level : 'mid'; done = false;
+    size(lv); board();
     if (restore) {
       puz = restore.p; sol = restore.s; val = restore.v; notes = restore.n.map(x => x.slice());
       miss = restore.m || 0; hints = restore.h || 0; sec = restore.t || 0;
     } else {
       const b = build(level);
       puz = b.p; sol = b.s; val = b.p.slice();
-      notes = Array.from({ length: 81 }, () => []);
+      notes = Array.from({ length: NN }, () => []);
       miss = 0; hints = 0; sec = 0;
     }
     sel = -1; note = false; undo = [];
@@ -973,8 +975,8 @@ document.addEventListener('pointerdown', function wake() {
     const b = stageBox();
     const side = Math.floor(Math.min(b.w, b.h, 470));
     grid.parentNode.style.width = grid.parentNode.style.height = side + 'px';
-    grid.style.setProperty('--fs', Math.round(side / 9 * .58) + 'px');
-    grid.style.setProperty('--nfs', Math.round(side / 9 * .26) + 'px');
+    grid.style.setProperty('--fs', Math.round(side / N * (N === 9 ? .58 : .5)) + 'px');
+    grid.style.setProperty('--nfs', Math.round(side / N * (N === 9 ? .26 : .2)) + 'px');
   }
   function paintCell(i) {
     const c = cells[i], v = val[i];
@@ -985,18 +987,19 @@ document.addEventListener('pointerdown', function wake() {
       if (!puz[i] && v !== sol[i]) c.classList.add('bad');
     } else if (notes[i] && notes[i].length) {
       const w = el('div', 'nt');
-      for (let k = 1; k <= 9; k++) w.appendChild(el('i', null, notes[i].includes(k) ? k : ''));
+      w.style.gridTemplateColumns = w.style.gridTemplateRows = 'repeat(' + B + ',1fr)';
+      for (let k = 1; k <= N; k++) w.appendChild(el('i', null, notes[i].includes(k) ? k : ''));
       c.appendChild(w);
     }
   }
-  function paintAll() { for (let i = 0; i < 81; i++) paintCell(i); mark(); padCount(); }
+  function paintAll() { for (let i = 0; i < NN; i++) paintCell(i); mark(); padCount(); }
   function mark() {
-    for (let i = 0; i < 81; i++) {
+    for (let i = 0; i < NN; i++) {
       cells[i].classList.remove('sel', 'rel', 'same', 'badbg');
     }
     if (sel < 0) return;
     const [sr, sc2] = rc(sel), sb = bx(sel), sv = val[sel];
-    for (let i = 0; i < 81; i++) {
+    for (let i = 0; i < NN; i++) {
       const [r, c] = rc(i);
       if (r === sr || c === sc2 || bx(i) === sb) cells[i].classList.add('rel');
       if (sv && val[i] === sv) cells[i].classList.add('same');
@@ -1005,10 +1008,10 @@ document.addEventListener('pointerdown', function wake() {
   }
   function padCount() {
     const used = new Array(10).fill(0);
-    for (let i = 0; i < 81; i++) if (val[i] === sol[i]) used[val[i]]++;
-    for (let v = 1; v <= 9; v++) {
+    for (let i = 0; i < NN; i++) if (val[i] === sol[i]) used[val[i]]++;
+    for (let v = 1; v <= N; v++) {
       const k = $('#sdk' + v); if (!k) continue;
-      const left = 9 - used[v];
+      const left = N - used[v];
       k.querySelector('u').textContent = left > 0 ? left : '✓';
       k.classList.toggle('off', left <= 0);
     }
@@ -1016,7 +1019,7 @@ document.addEventListener('pointerdown', function wake() {
 
   /* ---- 입력 ---- */
   function put(v) {
-    if (done || sel < 0 || puz[sel]) { snd('bad'); return; }
+    if (done || sel < 0 || puz[sel] || v > N) { snd('bad'); return; }
     undo.push({ i: sel, v: val[sel], n: notes[sel].slice() });
     if (undo.length > 80) undo.shift();
     if (note) {
@@ -1031,7 +1034,7 @@ document.addEventListener('pointerdown', function wake() {
         if (v === sol[sel]) {
           snd('good');
           const [sr, sc2] = rc(sel), sb = bx(sel);     // 같은 줄·칸의 메모에서 지워 준다
-          for (let i = 0; i < 81; i++) {
+          for (let i = 0; i < NN; i++) {
             const [r, c] = rc(i);
             if (r === sr || c === sc2 || bx(i) === sb) {
               const k = notes[i].indexOf(v); if (k >= 0) { notes[i].splice(k, 1); paintCell(i); }
@@ -1058,7 +1061,7 @@ document.addEventListener('pointerdown', function wake() {
     if (done) return;
     let i = sel;
     if (i < 0 || puz[i] || val[i] === sol[i]) {
-      const free = []; for (let k = 0; k < 81; k++) if (val[k] !== sol[k]) free.push(k);
+      const free = []; for (let k = 0; k < NN; k++) if (val[k] !== sol[k]) free.push(k);
       if (!free.length) return;
       i = free[ri(free.length)];
     }
@@ -1069,11 +1072,11 @@ document.addEventListener('pointerdown', function wake() {
   }
   function autoNote() {
     if (done) return;
-    for (let i = 0; i < 81; i++) {
+    for (let i = 0; i < NN; i++) {
       if (puz[i] || val[i]) continue;
       const g = val.slice(); g[i] = 0;
       notes[i] = [];
-      for (let v = 1; v <= 9; v++) if (okAt(g, i, v)) notes[i].push(v);
+      for (let v = 1; v <= N; v++) if (okAt(g, i, v)) notes[i].push(v);
     }
     snd('good'); paintAll(); persist(); toast('가능한 숫자를 메모로 채웠어요');
   }
@@ -1109,7 +1112,8 @@ document.addEventListener('pointerdown', function wake() {
   function ask() {
     modal({
       em: '🧩', h: '어느 난이도로?', p: '지금 풀던 판은 사라집니다.',
-      btns: [{ t: '쉬움', cls: 'primary', fn: () => pick('easy') }, { t: '보통', fn: () => pick('mid') },
+      btns: [{ t: '레벨0 · 4칸 (눈이 편한 판)', fn: () => pick('zero') },
+      { t: '쉬움', cls: 'primary', fn: () => pick('easy') }, { t: '보통', fn: () => pick('mid') },
       { t: '어려움', fn: () => pick('hard') }, { t: '그만두기' }]
     });
   }
@@ -1120,30 +1124,18 @@ document.addEventListener('pointerdown', function wake() {
 
   GAMES.sd = {
     key: 'sd', name: '스도쿠', sub: '가로·세로·네모마다 1~9',
-    desc: '메모·힌트 있는 9칸 숫자 퍼즐', tint: '#60a5fa',
+    desc: '메모·힌트 있는 숫자 퍼즐 · 4칸판도', tint: '#60a5fa',
     icon: '<svg width="26" height="26" viewBox="0 0 24 24"><rect x="2.5" y="2.5" width="19" height="19" rx="3" fill="none" stroke="#60a5fa" stroke-width="1.7"/><path d="M8.8 2.5v19M15.2 2.5v19M2.5 8.8h19M2.5 15.2h19" stroke="#60a5fa" stroke-width="1.1" opacity=".55"/><circle cx="5.6" cy="5.6" r="1.4" fill="#60a5fa"/><circle cx="12" cy="12" r="1.4" fill="#60a5fa"/><circle cx="18.4" cy="18.4" r="1.4" fill="#60a5fa"/></svg>',
     rec: () => { const n = load('sdDone', 0); return n ? { v: n, k: '판 완성' } : null; },
     mount() {
       const wrap = el('div'); wrap.id = 'sdBoard';
       grid = el('div'); grid.id = 'sdGrid';
-      cells = [];
-      for (let i = 0; i < 81; i++) {
-        const c = el('div', 'sc');
-        c.onclick = () => { sel = i; snd('pick'); mark(); };
-        grid.appendChild(c); cells.push(c);
-      }
       wrap.appendChild(grid);
-      ['v v1', 'v v2', 'h h1', 'h h2'].forEach(k => wrap.appendChild(el('div', 'sdl ' + k)));
       $('#stage').appendChild(wrap);
+      built = 0;
 
       const tray = $('#tray');
-      const pad = el('div', 'sd-pad');
-      for (let v = 1; v <= 9; v++) {
-        const k = el('button', 'k'); k.id = 'sdk' + v;
-        k.appendChild(document.createTextNode(v)); k.appendChild(el('u', null, '9'));
-        k.onclick = () => put(v);
-        pad.appendChild(k);
-      }
+      pad = el('div', 'sd-pad');
       const tools = el('div', 'sd-tools');
       const mk = (id, ico, lab, fn) => {
         const b = el('button', 't'); b.id = id;
@@ -1158,18 +1150,47 @@ document.addEventListener('pointerdown', function wake() {
 
       const s = load('sd', null);
       if (s && s.p && s.v) { start(s.lv || 'mid', s); toast('풀던 판을 이어서 합니다'); }
-      else { lv = 'mid'; hud(); layout(); ask(); }
+      else { lv = 'mid'; size(lv); board(); hud(); layout(); ask(); }
       window.addEventListener('keydown', key);
     },
     relayout() { layout(); },
     unmount() { clearInterval(timer); timer = null; window.removeEventListener('keydown', key); persist(); }
   };
 
+  let pad = null, built = 0;
+  function board() {
+    if (built === N || !grid) return;
+    built = N;
+    const wrap = grid.parentNode;
+    grid.innerHTML = ''; wrap.querySelectorAll('.sdl').forEach(x => x.remove());
+    grid.style.gridTemplateColumns = 'repeat(' + N + ',1fr)';
+    cells = [];
+    for (let i = 0; i < NN; i++) {
+      const c = el('div', 'sc');
+      c.onclick = () => { sel = i; snd('pick'); mark(); };
+      grid.appendChild(c); cells.push(c);
+    }
+    for (let k = 1; k < B; k++) {      // 네모 경계 굵은 선 — 칸 사이 틈은 1px
+      const at = 'calc((100% - ' + (N - 1) + 'px) * ' + (k * B / N) + ' + ' + (k * B - 1) + 'px)';
+      const v = el('div', 'sdl v'); v.style.left = at; wrap.appendChild(v);
+      const h = el('div', 'sdl h'); h.style.top = at; wrap.appendChild(h);
+    }
+    pad.innerHTML = '';
+    pad.style.gridTemplateColumns = 'repeat(' + N + ',1fr)';
+    pad.classList.toggle('n4', N === 4);
+    for (let v = 1; v <= N; v++) {
+      const k = el('button', 'k'); k.id = 'sdk' + v;
+      k.appendChild(document.createTextNode(v)); k.appendChild(el('u', null, String(N)));
+      k.onclick = () => put(v);
+      pad.appendChild(k);
+    }
+  }
+
   function key(e) {
     if (e.key >= '1' && e.key <= '9') { put(+e.key); return; }
     if (e.key === 'Backspace' || e.key === 'Delete' || e.key === '0') { erase(); return; }
-    const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -9, ArrowDown: 9 }[e.key];
-    if (d != null) { e.preventDefault(); sel = clamp((sel < 0 ? 40 : sel) + d, 0, 80); mark(); }
+    const d = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -N, ArrowDown: N }[e.key];
+    if (d != null) { e.preventDefault(); sel = clamp((sel < 0 ? Math.floor(NN / 2) : sel) + d, 0, NN - 1); mark(); }
   }
 })();
 
